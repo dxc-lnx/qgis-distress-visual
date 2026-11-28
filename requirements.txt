@@ -1,0 +1,18 @@
+# The main pipeline (main.py and the step*.py scripts) needs no pip packages.
+#
+# It uses only the Python standard library and PyQGIS (qgis.core, qgis.PyQt).
+# PyQGIS is NOT installable from PyPI -- it ships with QGIS itself.
+#
+# Runtime requirement:
+#   QGIS 3.40 LTR (developed against 3.40.15), which bundles Python + PyQt5.
+#
+# Run with QGIS's bundled Python, e.g. on Windows:
+#   "C:\Program Files\QGIS 3.40.15\bin\python-qgis-ltr.bat" main.py 2025spring
+# or from the QGIS Python Console (Plugins -> Python Console -> Run Script...).
+#
+# The packages below are needed only by road_segmentation.py:
+#   pip install -r requirements.txt
+geopandas
+osmnx
+requests
+shapely

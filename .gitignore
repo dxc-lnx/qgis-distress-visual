@@ -1,0 +1,11 @@
+inputs/*
+!inputs/boundaries/
+!inputs/boundaries/**
+__pycache__/
+.DS_Store
+outputs/
+cache/
+dist-disp-layers.gpkg
+
+.venv/
+venv/
