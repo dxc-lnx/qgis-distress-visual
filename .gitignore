@@ -1,6 +1,9 @@
 inputs/*
 !inputs/boundaries/
 !inputs/boundaries/**
+# Original Tehama County shapefile download; the converted GeoJSON is tracked instead.
+inputs/boundaries/Tehama-County-Boundary/
+inputs/boundaries/Tehama-County-Boundary.zip
 __pycache__/
 .DS_Store
 outputs/
