@@ -168,53 +168,9 @@ or **Open image** (opens in your image viewer).
 
 ### Optional: road segmentation
 
-`road_segmentation.py` is a separate workflow that uses OSMnx and GeoPandas. Use QGIS
-to create or inspect its polygon boundary and outputs. Install the Python packages into
-the active Conda environment:
-
-```bash
-conda activate qgis-env
-conda install -c conda-forge osmnx geopandas
-```
-
-Pass a polygon boundary file instead of a rectangular extent. Supported vector formats
-include Shapefile, GeoPackage, and GeoJSON; the layer must have a defined CRS and contain
-Polygon or MultiPolygon features. For a GeoPackage with multiple layers, also pass
-`--boundary-layer`.
-
-The Chico jurisdiction boundary is saved at
-[`inputs/boundaries/chico_city_limits.geojson`](inputs/boundaries/chico_city_limits.geojson).
-It is the Chico feature from Butte County/LAFCO's City Limits GIS layer (`LABEL = Chico`),
-not the rectangular downtown pilot boundary. Source details are in
-[`inputs/boundaries/README.md`](inputs/boundaries/README.md).
-
-```bash
-python road_segmentation.py \
-  --boundary inputs/boundaries/chico_city_limits.geojson \
-  --name chico_city_limits_roads
-```
-For windows:
-```bash
-python road_segmentation.py --boundary inputs/boundaries/chico_city_limits.geojson --name chico_city_limits_roads
-```
-To use a window instead of typing arguments, run the script with no arguments:
-```bash
-python road_segmentation.py
-```
-Browse to the boundary `.geojson`, enter the agency name, and click **Run**. Outputs are
-named `<agency>_<YYYYMMDD>` (for example `Tehama_County_20261128.shp`). The same naming
-is available on the command line with `--agency "Tehama County"` in place of `--name`.
-
-The script buffers the polygon for the OpenStreetMap download, segments the network, then
-clips the resulting road sections to the original polygon. It writes both a GeoPackage
-and a Shapefile under `outputs/road_segments/`. The Shapefile's `.shp`, `.shx`, `.dbf`,
-`.prj`, and `.cpg` files must stay together. Add `--include-service` to include
-`highway=service` roads such as some driveways and parking aisles.
-
-To manually divide a road section or remove an unwanted road in QGIS, follow
-[`QGIS_EDIT_ROADS_README.md`](QGIS_EDIT_ROADS_README.md). The script's initial sections
-are created at mapped junctions and dead ends; use QGIS editing when you need a different
-split or need to remove a feature from the saved output.
+`road_segmentation.py` is a separate workflow that builds road sections for an agency
+from OpenStreetMap, using OSMnx and GeoPandas. Setup, usage and output details are in
+[`road_segmentation_readme.md`](road_segmentation_readme.md).
 
 ## Status
 
