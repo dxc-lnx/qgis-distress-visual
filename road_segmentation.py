@@ -1,7 +1,12 @@
 """Build junction-to-junction road sections from OpenStreetMap for a pilot area.
 
-Example:
-    python road_segmentation.py --boundary inputs/chico_pilot_boundary.geojson
+Examples:
+    python road_segmentation.py
+        (no arguments: opens a window to browse to the boundary file and enter
+        the agency name)
+    python road_segmentation.py --boundary inputs/boundaries/chico_city_limits.geojson --agency Chico
+
+Outputs are named <agency>_<YYYYMMDD> under outputs/road_segments/.
 
 The input must be a polygon or multipolygon vector layer with a defined CRS.
 The script dissolves its features into one study boundary, downloads a buffered
@@ -11,6 +16,10 @@ the exact polygon, and writes a GeoPackage, Shapefile, and run README.
 
 import argparse
 import json
+import queue
+import re
+import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,7 +53,12 @@ def parse_args():
                         help="Layer name when --boundary is a multi-layer GeoPackage.")
     parser.add_argument("--buffer-m", type=float, default=DEFAULT_BUFFER_M)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--name", default="chico_pilot", help="Output basename.")
+    parser.add_argument(
+        "--agency", default=None,
+        help="Agency name; outputs are named <agency>_<YYYYMMDD>. Overrides --name.",
+    )
+    parser.add_argument("--name", default="chico_pilot",
+                        help="Exact output basename (used when --agency is not given).")
     parser.add_argument(
         "--include-service", action="store_true",
         help="Include highway=service (parking aisles and driveways may be included).",
@@ -54,6 +68,14 @@ def parse_args():
         help="Overpass API base URL to try first (e.g. a private instance).",
     )
     return parser.parse_args()
+
+
+def output_basename(agency, when=None):
+    """Return '<agency>_<YYYYMMDD>' with the agency made safe for file names."""
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", agency or "").strip("_")
+    if not safe:
+        raise SystemExit("Agency name must contain at least one letter or digit.")
+    return f"{safe}_{(when or datetime.now()):%Y%m%d}"
 
 
 def edge_value(value):
@@ -83,7 +105,7 @@ def as_lines(geometry):
     return []
 
 
-def download_graph(polygon, custom_filter, first_url=None):
+def download_graph(polygon, custom_filter, first_url=None, log=print):
     """Download the network, rotating Overpass servers with exponential backoff.
 
     The public servers regularly answer 429/502/504 when busy, so a single
@@ -108,7 +130,7 @@ def download_graph(polygon, custom_filter, first_url=None):
         except (ResponseStatusCodeError, requests.exceptions.RequestException) as error:
             last_error = error
             reason = str(error).strip().splitlines()[0][:120]
-            print(f"  {url} failed ({reason}); retrying in {wait}s...")
+            log(f"  {url} failed ({reason}); retrying in {wait}s...")
             time.sleep(wait)
             wait = min(wait * 2, 60)
     raise SystemExit(
@@ -117,8 +139,19 @@ def download_graph(polygon, custom_filter, first_url=None):
     )
 
 
-def main():
-    args = parse_args()
+def run_segmentation(boundary, name, output_dir=DEFAULT_OUT, buffer_m=DEFAULT_BUFFER_M,
+                     boundary_layer=None, include_service=False, overpass_url=None,
+                     log=print):
+    """Run the whole workflow and return the path of the Shapefile written.
+
+    Problems are reported by raising SystemExit with a readable message;
+    progress messages go to ``log``.
+    """
+    args = argparse.Namespace(
+        boundary=Path(boundary), name=name, output_dir=Path(output_dir),
+        buffer_m=buffer_m, boundary_layer=boundary_layer,
+        include_service=include_service, overpass_url=overpass_url,
+    )
     if args.buffer_m < 0:
         raise SystemExit("Invalid buffer: require buffer>=0.")
     if not args.boundary.is_file():
@@ -163,8 +196,11 @@ def main():
         highway_values += "|service"
     custom_filter = f'["highway"~"^({highway_values})$"]'
 
-    print("Downloading buffered OSM driving network...")
-    graph, overpass_url = download_graph(buffered_wgs84, custom_filter, args.overpass_url)
+    log("Downloading buffered OSM driving network (this can take a few minutes)...")
+    graph, overpass_url = download_graph(
+        buffered_wgs84, custom_filter, args.overpass_url, log=log
+    )
+    log("Segmenting and clipping road sections...")
     _, edges = ox.convert.graph_to_gdfs(graph, nodes=True, edges=True)
     if edges.empty:
         raise SystemExit("OpenStreetMap returned no road edges for this pilot bbox.")
@@ -263,9 +299,156 @@ def main():
     }
     readme_path = args.output_dir / f"{args.name}_README.json"
     readme_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    print(f"Wrote {len(sections)} road sections to {gpkg_path}")
-    print(f"Wrote Shapefile to {shp_path}")
-    print(f"Run metadata: {readme_path}")
+    log(f"Wrote {len(sections)} road sections to {gpkg_path}")
+    log(f"Wrote Shapefile to {shp_path}")
+    log(f"Run metadata: {readme_path}")
+    return shp_path
+
+
+def launch_gui():
+    """Open a small window: browse to the boundary, enter the agency, run."""
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, scrolledtext, ttk
+
+    root = tk.Tk()
+    root.title("Road Segmentation")
+    root.minsize(640, 420)
+
+    boundary_var = tk.StringVar()
+    agency_var = tk.StringVar()
+    service_var = tk.BooleanVar(value=False)
+    preview_var = tk.StringVar()
+    events = queue.Queue()  # worker thread -> UI: ("log" | "done" | "error", text)
+
+    frame = ttk.Frame(root, padding=12)
+    frame.pack(fill="both", expand=True)
+    frame.columnconfigure(1, weight=1)
+    frame.rowconfigure(5, weight=1)
+
+    def browse():
+        start = PROJECT_DIR / "inputs" / "boundaries"
+        path = filedialog.askopenfilename(
+            parent=root,
+            title="Select boundary file",
+            initialdir=start if start.is_dir() else PROJECT_DIR,
+            filetypes=[("GeoJSON", "*.geojson *.json"), ("All files", "*.*")],
+        )
+        if path:
+            boundary_var.set(str(Path(path)))
+
+    ttk.Label(frame, text="Boundary file:").grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Entry(frame, textvariable=boundary_var).grid(row=0, column=1, sticky="ew", padx=6)
+    ttk.Button(frame, text="Browse...", command=browse).grid(row=0, column=2)
+
+    ttk.Label(frame, text="Agency name:").grid(row=1, column=0, sticky="w", pady=4)
+    agency_entry = ttk.Entry(frame, textvariable=agency_var)
+    agency_entry.grid(row=1, column=1, sticky="ew", padx=6)
+
+    ttk.Label(frame, text="Output:").grid(row=2, column=0, sticky="w", pady=4)
+    ttk.Label(frame, textvariable=preview_var, foreground="#555555").grid(
+        row=2, column=1, columnspan=2, sticky="w", padx=6
+    )
+
+    ttk.Checkbutton(
+        frame, text="Include service roads (driveways, parking aisles)", variable=service_var
+    ).grid(row=3, column=1, columnspan=2, sticky="w", padx=6, pady=4)
+
+    run_button = ttk.Button(frame, text="Run")
+    run_button.grid(row=4, column=1, sticky="w", padx=6, pady=8)
+
+    log_box = scrolledtext.ScrolledText(frame, height=12, state="disabled", wrap="word")
+    log_box.grid(row=5, column=0, columnspan=3, sticky="nsew")
+
+    def update_preview(*_):
+        try:
+            preview_var.set(str(DEFAULT_OUT / f"{output_basename(agency_var.get())}.shp"))
+        except SystemExit:
+            preview_var.set("(enter an agency name)")
+
+    agency_var.trace_add("write", update_preview)
+    update_preview()
+
+    def append_log(text):
+        log_box.configure(state="normal")
+        log_box.insert("end", text + "\n")
+        log_box.see("end")
+        log_box.configure(state="disabled")
+
+    def worker(boundary, name, include_service):
+        try:
+            shp_path = run_segmentation(
+                boundary, name, include_service=include_service,
+                log=lambda message: events.put(("log", str(message))),
+            )
+            events.put(("done", str(shp_path)))
+        except SystemExit as error:
+            events.put(("error", str(error)))
+        except Exception as error:  # show unexpected failures instead of dying silently
+            events.put(("error", f"{type(error).__name__}: {error}"))
+
+    def start():
+        boundary_text = boundary_var.get().strip().strip('"')
+        if not boundary_text:
+            messagebox.showwarning("Road Segmentation", "Choose a boundary file.", parent=root)
+            return
+        boundary = Path(boundary_text)
+        if not boundary.is_file():
+            messagebox.showerror(
+                "Road Segmentation", f"Boundary file not found:\n{boundary}", parent=root
+            )
+            return
+        try:
+            name = output_basename(agency_var.get())
+        except SystemExit as error:
+            messagebox.showwarning("Road Segmentation", str(error), parent=root)
+            agency_entry.focus_set()
+            return
+        if (DEFAULT_OUT / f"{name}.shp").exists() and not messagebox.askyesno(
+            "Road Segmentation",
+            f"{name} already exists in\n{DEFAULT_OUT}\n\nOverwrite it?",
+            parent=root,
+        ):
+            return
+        run_button.configure(state="disabled")
+        append_log(f"--- {name} ---")
+        threading.Thread(
+            target=worker, args=(boundary, name, service_var.get()), daemon=True
+        ).start()
+
+    def poll():
+        try:
+            while True:
+                kind, text = events.get_nowait()
+                if kind == "log":
+                    append_log(text)
+                    continue
+                run_button.configure(state="normal")
+                if kind == "done":
+                    append_log("Done.")
+                    messagebox.showinfo("Road Segmentation", f"Wrote:\n{text}", parent=root)
+                else:
+                    append_log(f"ERROR: {text}")
+                    messagebox.showerror("Road Segmentation", text, parent=root)
+        except queue.Empty:
+            pass
+        root.after(100, poll)
+
+    run_button.configure(command=start)
+    poll()
+    root.mainloop()
+
+
+def main():
+    if len(sys.argv) == 1:
+        launch_gui()
+        return
+    args = parse_args()
+    name = output_basename(args.agency) if args.agency else args.name
+    run_segmentation(
+        args.boundary, name, output_dir=args.output_dir, buffer_m=args.buffer_m,
+        boundary_layer=args.boundary_layer, include_service=args.include_service,
+        overpass_url=args.overpass_url,
+    )
 
 
 if __name__ == "__main__":

@@ -197,6 +197,14 @@ For windows:
 ```bash
 python road_segmentation.py --boundary inputs/boundaries/chico_city_limits.geojson --name chico_city_limits_roads
 ```
+To use a window instead of typing arguments, run the script with no arguments:
+```bash
+python road_segmentation.py
+```
+Browse to the boundary `.geojson`, enter the agency name, and click **Run**. Outputs are
+named `<agency>_<YYYYMMDD>` (for example `Tehama_County_20261128.shp`). The same naming
+is available on the command line with `--agency "Tehama County"` in place of `--name`.
+
 The script buffers the polygon for the OpenStreetMap download, segments the network, then
 clips the resulting road sections to the original polygon. It writes both a GeoPackage
 and a Shapefile under `outputs/road_segments/`. The Shapefile's `.shp`, `.shx`, `.dbf`,
